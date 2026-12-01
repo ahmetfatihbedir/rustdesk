@@ -67,3 +67,13 @@ if gsrc.count(old) != 1:
     sys.exit(f"HATA: build.gradle icinde beklenen satir bulunamadi: {old}")
 gradle.write_text(gsrc.replace(old, 'applicationId "com.fatihbilgisayar.destek"'), encoding="utf-8")
 print("Android paket kimligi: com.fatihbilgisayar.destek")
+
+# Baglanti her zaman aktarma sunucusu (hbbr) uzerinden: dogrudan baglanti bazi
+# modem/operatorlerde belli araliklarla "os error 10054" ile kopuyordu.
+cl = pathlib.Path("src/client.rs")
+csrc = cl.read_text(encoding="utf-8")
+old = "        self.policy_relay = self.peer_relay || Config::is_proxy();"
+if csrc.count(old) != 1:
+    sys.exit(f"HATA: client.rs icinde beklenen satir bulunamadi: {old}")
+cl.write_text(csrc.replace(old, "        self.peer_relay = true;\n" + old), encoding="utf-8")
+print("Her zaman aktarmali baglanti acik")
