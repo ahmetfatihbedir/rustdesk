@@ -58,3 +58,12 @@ for old, new in win_replacements:
     wsrc = wsrc.replace(old, new)
 win.write_text(wsrc, encoding="utf-8")
 print("Windows kurulum duzeltmesi uygulandi")
+
+# Android: orijinal RustDesk (com.carriez.flutter_hbb) ile cakismasin diye ayri paket kimligi.
+gradle = pathlib.Path("flutter/android/app/build.gradle")
+gsrc = gradle.read_text(encoding="utf-8")
+old = 'applicationId "com.carriez.flutter_hbb"'
+if gsrc.count(old) != 1:
+    sys.exit(f"HATA: build.gradle icinde beklenen satir bulunamadi: {old}")
+gradle.write_text(gsrc.replace(old, 'applicationId "com.fatihbilgisayar.destek"'), encoding="utf-8")
+print("Android paket kimligi: com.fatihbilgisayar.destek")
