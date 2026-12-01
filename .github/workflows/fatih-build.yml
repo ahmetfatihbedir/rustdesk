@@ -537,7 +537,8 @@ jobs:
       fail-fast: false
       matrix:
         job:
-        - {arch: aarch64, target: aarch64-linux-android, os: ubuntu-24.04, reltype: release, suffix: ""}
+        - {arch: aarch64, target: aarch64-linux-android, os: ubuntu-24.04, reltype: release, suffix: "", apk-name: "FatihDestek.apk"}
+        - {arch: armv7, target: armv7-linux-androideabi, os: ubuntu-24.04, reltype: release, suffix: "", apk-name: "FatihDestek-32bit.apk"}
     steps:
     - name: Free Disk Space (Ubuntu)
       uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be   # v1.3.1
@@ -802,7 +803,7 @@ jobs:
     - name: Fatih Destek apk adi
       if: env.UPLOAD_ARTIFACT == 'true'
       shell: bash
-      run: cp signed-apk/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk signed-apk/FatihDestek.apk
+      run: cp signed-apk/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk signed-apk/${{ matrix.job.apk-name }}
     - name: Publish unsigned apk package
       if: env.ANDROID_SIGNING_KEY == null && env.UPLOAD_ARTIFACT == 'true'
       uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844   # v1
@@ -810,5 +811,5 @@ jobs:
         prerelease: true
         tag_name: ${{ env.TAG_NAME }}
         files: |
-          signed-apk/FatihDestek.apk
+          signed-apk/${{ matrix.job.apk-name }}
 
