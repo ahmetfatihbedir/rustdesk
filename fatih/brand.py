@@ -40,3 +40,21 @@ for old, new in replacements:
 
 path.write_text(src, encoding="utf-8")
 print(f"Marka uygulandi: {APP_NAME} -> {server}")
+
+# Windows kurulum duzeltmesi: paketten cikan rustdesk.exe, kurulum klasorunde
+# {APP_NAME}.exe adina tasinir. (Orijinal RustDesk'te iki isim ayni oldugu icin
+# bu adim yoktu; marka degisince "FatihDestek.exe bulunamiyor" hatasi veriyordu.)
+win = pathlib.Path("src/platform/windows.rs")
+wsrc = win.read_text(encoding="utf-8")
+win_replacements = [
+    ('md \\"{path}\\"\n{copy_exe}\n',
+     'md \\"{path}\\"\n{copy_exe}\n{rename_exe}\n'),
+    ('        copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,\n        import_config = get_import_config(&exe),',
+     '        copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,\n        rename_exe = rename_exe_cmd(&src_exe, &path)?,\n        import_config = get_import_config(&exe),'),
+]
+for old, new in win_replacements:
+    if wsrc.count(old) != 1:
+        sys.exit(f"HATA: windows.rs icinde beklenen satir bulunamadi: {old!r}")
+    wsrc = wsrc.replace(old, new)
+win.write_text(wsrc, encoding="utf-8")
+print("Windows kurulum duzeltmesi uygulandi")
