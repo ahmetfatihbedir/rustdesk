@@ -5,6 +5,7 @@ FATIH_SERVER / FATIH_KEY ortam degiskenleri (GitHub secret) varsa onlar oncelikl
 """
 import os
 import pathlib
+import re
 import sys
 
 APP_NAME = "FatihDestek"
@@ -77,3 +78,32 @@ if csrc.count(old) != 1:
     sys.exit(f"HATA: client.rs icinde beklenen satir bulunamadi: {old}")
 cl.write_text(csrc.replace(old, "        self.peer_relay = true;\n" + old), encoding="utf-8")
 print("Her zaman aktarmali baglanti acik")
+
+# Android: sadece uzaktaki PC'ye baglanan istemci (telefon uzaktan kontrol edilemez).
+# Erisilebilirlik hizmeti ve ekran yakalama izinleri kaldirilir; bankalar bu
+# yetkilere sahip uygulamalari "uzaktan erisim araci" sayip girisi engelliyordu.
+ffi = pathlib.Path("src/flutter_ffi.rs")
+fsrc = ffi.read_text(encoding="utf-8")
+old = "    SyncReturn(config::is_outgoing_only())"
+if fsrc.count(old) != 1:
+    sys.exit(f"HATA: flutter_ffi.rs icinde beklenen satir bulunamadi: {old}")
+ffi.write_text(fsrc.replace(old, '    SyncReturn(cfg!(target_os = "android") || config::is_outgoing_only())'), encoding="utf-8")
+
+man = pathlib.Path("flutter/android/app/src/main/AndroidManifest.xml")
+msrc = man.read_text(encoding="utf-8")
+input_service = re.search(r'\n\s*<service\s+android:name="\.InputService".*?</service>', msrc, re.S)
+if not input_service:
+    sys.exit("HATA: AndroidManifest.xml icinde InputService bulunamadi")
+msrc = msrc.replace(input_service.group(0), "")
+for perm in ["FOREGROUND_SERVICE_MEDIA_PROJECTION", "FOREGROUND_SERVICE_MICROPHONE",
+             "RECORD_AUDIO", "SYSTEM_ALERT_WINDOW"]:
+    line = f'    <uses-permission android:name="android.permission.{perm}" />\n'
+    if msrc.count(line) != 1:
+        sys.exit(f"HATA: AndroidManifest.xml icinde izin satiri bulunamadi: {perm}")
+    msrc = msrc.replace(line, "")
+old = 'android:foregroundServiceType="specialUse|mediaProjection|microphone"'
+if msrc.count(old) != 1:
+    sys.exit("HATA: MainService foregroundServiceType bulunamadi")
+msrc = msrc.replace(old, 'android:foregroundServiceType="specialUse"')
+man.write_text(msrc, encoding="utf-8")
+print("Android: sadece giden baglanti (erisilebilirlik ve ekran yakalama kaldirildi)")
