@@ -107,3 +107,58 @@ if msrc.count(old) != 1:
 msrc = msrc.replace(old, 'android:foregroundServiceType="specialUse"')
 man.write_text(msrc, encoding="utf-8")
 print("Android: sadece giden baglanti (erisilebilirlik ve ekran yakalama kaldirildi)")
+
+# Sabit ID: IDSabitle.bat ile sabitlenen bilgisayarda ID hicbir yoldan degismez.
+# Kayit yoksa davranis aynidir.
+pathlib.Path("libs/hbb_common/src/sabit_id.rs").write_text(
+    pathlib.Path("fatih/sabit_id.rs").read_text(encoding="utf-8"), encoding="utf-8")
+sabit_id = {
+    "libs/hbb_common/src/lib.rs": [
+        ("pub mod config;\n", "pub mod config;\npub mod sabit_id;\n"),
+    ],
+    "libs/hbb_common/src/config.rs": [
+        ("                    log::error!(\"Failed to generate new id\");\n                }\n            }\n        }\n",
+         "                    log::error!(\"Failed to generate new id\");\n                }\n            }\n        }\n"
+         "        if let Some(id) = crate::sabit_id::id() {\n"
+         "            if config.id != id {\n"
+         "                config.id = id;\n"
+         "                store = true;\n"
+         "            }\n"
+         "        }\n"),
+        ("    pub fn set_id(id: &str) {\n",
+         "    pub fn set_id(id: &str) {\n"
+         "        if crate::sabit_id::id().map_or(false, |sabit| sabit != id) {\n"
+         "            log::warn!(\"ID sabit, degistirilmedi\");\n"
+         "            return;\n"
+         "        }\n"),
+    ],
+    "src/rendezvous_mediator.rs": [
+        ("        let uuid = hbb_common::get_uuid();\n        let id = Config::get_id();\n",
+         "        let uuid = hbb_common::sabit_id::uuid().unwrap_or_else(hbb_common::get_uuid);\n"
+         "        let id = Config::get_id();\n"),
+        # Hemen yeniden kayit denenirse sunucuyla sonsuz dongu olur; normal zamanlayici tekrar dener.
+        ("    async fn handle_uuid_mismatch(&mut self, socket: Sink<'_>) -> ResultType<()> {\n",
+         "    async fn handle_uuid_mismatch(&mut self, socket: Sink<'_>) -> ResultType<()> {\n"
+         "        if hbb_common::sabit_id::id().is_some() {\n"
+         "            log::warn!(\"UUID_MISMATCH received from {}, ID sabit\", self.host);\n"
+         "            Config::set_key_confirmed(false);\n"
+         "            return Ok(());\n"
+         "        }\n"),
+    ],
+    "src/ui_interface.rs": [
+        ("pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {\n",
+         "pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {\n"
+         "    if hbb_common::sabit_id::id().is_some() {\n"
+         "        return \"Bu bilgisayarın ID'si sabitlenmiş\";\n"
+         "    }\n"),
+    ],
+}
+for dosya, degisiklikler in sabit_id.items():
+    f = pathlib.Path(dosya)
+    metin = f.read_text(encoding="utf-8")
+    for old, new in degisiklikler:
+        if metin.count(old) != 1:
+            sys.exit(f"HATA: {dosya} icinde beklenen satir bulunamadi ({metin.count(old)}): {old!r}")
+        metin = metin.replace(old, new)
+    f.write_text(metin, encoding="utf-8")
+print("Sabit ID destegi eklendi")
