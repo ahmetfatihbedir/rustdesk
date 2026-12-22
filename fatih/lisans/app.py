@@ -6,8 +6,12 @@
 - Sureler: aylik, yillik, omur boyu.
 - Cevaplar Ed25519 ile imzalanir; istemci acik anahtarla dogrular.
 
+- Makineler: programin kac bilgisayarda oldugu ve cevrimici durumu. Kayitlar hbbs
+  veritabanindan (tum surumler) ve yeni surumlerin gonderdigi sayim bildiriminden gelir.
+
 Ortam degiskenleri:
   FD_VERI   veri klasoru (varsayilan /var/lib/fatih-lisans)
+  FD_HBBS   cevrimici sorgusu icin hbbs adresi, ip:port (varsayilan: bu sunucu, 21115)
 """
 import base64
 import calendar
@@ -19,7 +23,9 @@ import json
 import os
 import pathlib
 import secrets
+import socket
 import sqlite3
+import threading
 import time
 
 from cryptography.hazmat.primitives import serialization
@@ -71,6 +77,13 @@ def kurulum():
                 notlar TEXT DEFAULT '', olusturma INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS lisans_hw ON lisans(hw);
+            CREATE TABLE IF NOT EXISTS makine (
+                makine TEXT PRIMARY KEY,
+                rd_id TEXT NOT NULL, bilgisayar TEXT DEFAULT '', isletim TEXT DEFAULT '',
+                surum TEXT DEFAULT '', kurulu INTEGER, ip TEXT DEFAULT '',
+                musteri TEXT NOT NULL DEFAULT '', gizli INTEGER NOT NULL DEFAULT 0,
+                ilk INTEGER NOT NULL, bildirim INTEGER, gorulme INTEGER
+            );
             """
         )
         c.execute("INSERT OR IGNORE INTO ayar VALUES ('deneme_gun','7')")
@@ -206,6 +219,177 @@ def acik_anahtar():
     return {"acik_anahtar": acik_anahtar_b64()}
 
 
+# ---------------------------------------------------------------- makineler
+YENI_MAKINE_SINIRI = 30  # bir IP'den saatte en fazla yeni kayit
+yeni_makineler = {}
+cevrimici = {"zaman": 0, "idler": set()}
+
+
+@app.post("/api/v1/sayim")
+async def sayim(request: Request):
+    try:
+        g = await request.json()
+        makine = str(g.get("makine", "")).lower()
+        rd_id = str(g.get("rd_id", ""))
+    except Exception:
+        return JSONResponse({"hata": "gecersiz istek"}, status_code=400)
+    if len(makine) != 64 or any(ch not in "0123456789abcdef" for ch in makine) or not 6 <= len(rd_id) <= 32:
+        return JSONResponse({"hata": "gecersiz istek"}, status_code=400)
+    ip, an = request.client.host if request.client else "", simdi()
+    alan = [str(g.get(k) or "")[:80] for k in ("bilgisayar", "isletim", "surum")]
+    with db() as c:
+        if not c.execute("SELECT 1 FROM makine WHERE makine=?", (makine,)).fetchone():
+            son = [t for t in yeni_makineler.get(ip, []) if t > an - 3600]
+            if len(son) >= YENI_MAKINE_SINIRI:
+                return JSONResponse({"hata": "cok fazla istek"}, status_code=429)
+            if len(yeni_makineler) > 5000:
+                yeni_makineler.clear()
+            yeni_makineler[ip] = son + [an]
+        c.execute(
+            "INSERT INTO makine (makine,rd_id,bilgisayar,isletim,surum,kurulu,ip,ilk,bildirim,gorulme) VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(makine) DO UPDATE SET rd_id=excluded.rd_id, bilgisayar=excluded.bilgisayar, isletim=excluded.isletim, "
+            "surum=excluded.surum, kurulu=excluded.kurulu, ip=excluded.ip, bildirim=excluded.bildirim, gorulme=excluded.gorulme",
+            (makine, rd_id, *alan, 1 if g.get("kurulu") else 0, ip, an, an, an))
+    return {}
+
+
+def hbbs_aktar(yol):
+    """hbbs veritabanindaki kayitlari alir. Ayni bilgisayarin (uuid) en yeni ID'si gecerlidir."""
+    k = sqlite3.connect(f"file:{yol}?mode=ro", uri=True)
+    try:
+        kayitlar = k.execute("SELECT id, uuid, CAST(strftime('%s', created_at) AS INTEGER), info FROM peer ORDER BY created_at").fetchall()
+    finally:
+        k.close()
+    with db() as c:
+        for rd_id, uuid, olusma, info in kayitlar:
+            if not uuid:
+                continue
+            makine = hashlib.sha256(uuid if isinstance(uuid, bytes) else str(uuid).encode()).hexdigest()
+            try:
+                ip = str(json.loads(info).get("ip", "")).removeprefix("::ffff:")
+            except ValueError:
+                ip = ""
+            c.execute(
+                "INSERT INTO makine (makine,rd_id,ip,ilk) VALUES (?,?,?,?) ON CONFLICT(makine) DO UPDATE SET "
+                "ilk=min(ilk,excluded.ilk), "
+                "rd_id=CASE WHEN bildirim IS NULL OR excluded.ilk>bildirim THEN excluded.rd_id ELSE rd_id END, "
+                "ip=CASE WHEN bildirim IS NULL THEN excluded.ip ELSE ip END",
+                (makine, rd_id, ip, olusma or simdi()))
+    return len(kayitlar)
+
+
+def hbbs_adresi():
+    if os.environ.get("FD_HBBS"):
+        ad, port = os.environ["FD_HBBS"].rsplit(":", 1)
+        return ad, int(port)
+    # 127.0.0.1 olmaz: hbbs oradan gelen baglantiyi yonetim konsolu sayar.
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0], 21115
+    finally:
+        s.close()
+
+
+def varint(n):
+    b = b""
+    while n > 127:
+        b += bytes([n & 127 | 128])
+        n >>= 7
+    return b + bytes([n])
+
+
+def pb_alan(no, veri):
+    return varint(no << 3 | 2) + varint(len(veri)) + veri
+
+
+def pb_oku(veri, aranan):
+    i = 0
+
+    def sayi():
+        nonlocal i
+        n = kay = 0
+        while True:
+            b = veri[i]
+            i += 1
+            n |= (b & 127) << kay
+            kay += 7
+            if b < 128:
+                return n
+    while i < len(veri):
+        anahtar = sayi()
+        if anahtar & 7 != 2:
+            raise ValueError("beklenmeyen cevap")
+        boy = sayi()
+        if anahtar >> 3 == aranan:
+            return veri[i:i + boy]
+        i += boy
+    return b""
+
+
+def oku_tam(s, n):
+    b = b""
+    while len(b) < n:
+        p = s.recv(n - len(b))
+        if not p:
+            raise ConnectionError("hbbs baglantiyi kapatti")
+        b += p
+    return b
+
+
+def cevrimici_sor(idler):
+    """RustDesk OnlineRequest: verilen ID'lerden su an sunucuya bagli olanlar."""
+    acik = set()
+    for i in range(0, len(idler), 200):
+        grup = idler[i:i + 200]
+        govde = pb_alan(23, pb_alan(1, b"panel") + b"".join(pb_alan(2, x.encode()) for x in grup))
+        n = len(govde) << 2
+        bas = bytes([n]) if len(govde) <= 0x3F else (n | 1).to_bytes(2, "little") if len(govde) <= 0x3FFF else (n | 2).to_bytes(3, "little")
+        with socket.create_connection(hbbs_adresi(), timeout=5) as s:
+            s.sendall(bas + govde)
+            ilk = oku_tam(s, 1)
+            boy = int.from_bytes(ilk + oku_tam(s, ilk[0] & 3), "little") >> 2
+            durum = pb_oku(pb_oku(oku_tam(s, boy), 24), 1)
+        acik.update(x for j, x in enumerate(grup) if j // 8 < len(durum) and durum[j // 8] >> (7 - j % 8) & 1)
+    return acik
+
+
+def cevrimici_dongu():
+    while True:
+        try:
+            with db() as c:
+                idler = [r["rd_id"] for r in c.execute("SELECT DISTINCT rd_id FROM makine")]
+            acik = cevrimici_sor(idler)
+            an = simdi()
+            with db() as c:
+                c.executemany("UPDATE makine SET gorulme=? WHERE rd_id=?", [(an, x) for x in acik])
+            cevrimici.update(zaman=an, idler=acik)
+        except Exception as hata:
+            print("Cevrimici sorgusu basarisiz:", hata, flush=True)
+        time.sleep(20)
+
+
+@app.on_event("startup")
+def dongu_baslat():
+    threading.Thread(target=cevrimici_dongu, daemon=True).start()
+
+
+def durum_bilgisi():
+    """(acik ID'ler, bilgi guncel mi)"""
+    return cevrimici["idler"], simdi() - cevrimici["zaman"] < 120
+
+
+def gecen(t):
+    if not t:
+        return "Henüz görülmedi"
+    sn = max(0, simdi() - t)
+    if sn < 120:
+        return "Az önce"
+    for bol, ad in ((86400, "gün"), (3600, "saat"), (60, "dakika")):
+        if sn >= bol:
+            return f"{sn // bol} {ad} önce"
+
+
 # ---------------------------------------------------------------- panel: oturum
 def oturum_olustur():
     son = simdi() + OTURUM_SURESI_SN
@@ -247,6 +431,12 @@ form.satir{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
 .yesil{background:#14532d;color:#86efac}.sari{background:#713f12;color:#fde68a}.kirmizi{background:#7f1d1d;color:#fecaca}.gri{background:#34373b;color:#c4c4cc}
 .kucuk{color:#9a9da3;font-size:12px}.ozet{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 .ozet div{background:#26282c;border-radius:12px;padding:16px}.ozet b{display:block;font-size:28px;color:#ffc400}
+.nokta{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px;background:#6b7280;vertical-align:-1px}
+.acik .nokta{background:#22c55e;box-shadow:0 0 0 3px #22c55e33}.kapali .nokta{background:#ef4444}
+.acik .yazi{color:#86efac}.kapali .yazi{color:#fca5a5}.durum{white-space:nowrap;font-weight:600}
+.cubuk{display:flex;gap:8px;align-items:flex-end;height:150px}.cubuk div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:12px;color:#9a9da3}
+.cubuk i{display:block;width:70%;max-width:44px;background:#ffc400;border-radius:4px 4px 0 0;margin:4px 0}.cubuk b{color:#e9e9ea}
+.suz a{color:#e9e9ea;text-decoration:none;background:#34373b;border-radius:99px;padding:6px 12px;font-size:14px}.suz a.sec{background:#ffc400;color:#16171a;font-weight:700}
 .uyari{background:#713f12;color:#fde68a;padding:10px 14px;border-radius:8px;margin-bottom:12px}
 """
 
@@ -254,7 +444,7 @@ form.satir{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
 def sayfa(baslik, icerik, request=None):
     menu = ""
     if request is not None and oturum_gecerli(request):
-        menu = ('<a href="/">Özet</a><a href="/cihazlar">Cihazlar</a><a href="/lisanslar">Lisanslar</a>'
+        menu = ('<a href="/">Özet</a><a href="/makineler">Bilgisayarlar</a><a href="/cihazlar">Lisans ver</a><a href="/lisanslar">Lisanslar</a>'
                 '<a href="/ayarlar">Ayarlar</a><a href="/cikis">Çıkış</a>')
     return HTMLResponse(
         f'<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -323,11 +513,100 @@ def ozet(request: Request):
         f"<tr><td>{e(r['musteri'])}</td><td>{e(r['bilgisayar'])}<div class='kucuk'>ID {e(r['rd_id'])}</div></td>"
         f"<td>{TUR_ADI[r['tur']]}</td><td>{tarih(r['bit'])}</td></tr>" for r in yakin) or \
         "<tr><td colspan=4 class='kucuk'>15 gün içinde biten lisans yok.</td></tr>"
-    return sayfa("Özet", f"""
-<div class="ozet"><div>Kayıtlı cihaz<b>{cihaz}</b></div><div>Aktif program lisansı<b>{prog}</b></div>
+    with db() as c:
+        m = c.execute("SELECT COUNT(*) t, SUM(ilk>?) yeni, SUM(gorulme>?) hafta, COUNT(DISTINCT NULLIF(musteri,'')) mus "
+                      "FROM makine WHERE gizli=0", (an - 30 * 86400, an - 7 * 86400)).fetchone()
+        idler = [r["rd_id"] for r in c.execute("SELECT rd_id FROM makine WHERE gizli=0")]
+        aylar = dict(c.execute("SELECT strftime('%Y-%m', ilk, 'unixepoch', 'localtime'), COUNT(*) FROM makine WHERE gizli=0 GROUP BY 1").fetchall())
+    acik, guncel = durum_bilgisi()
+    acik_say = sum(x in acik for x in idler)
+    d = dt.date.today()
+    son12 = [(d.year + (d.month - 1 - i) // 12, (d.month - 1 - i) % 12 + 1) for i in range(11, -1, -1)]
+    degerler = [aylar.get(f"{y}-{a:02d}", 0) for y, a in son12]
+    tepe = max(degerler) or 1
+    cubuklar = "".join(f"<div><b>{n or ''}</b><i style='height:{n / tepe * 100:.0f}px'></i>{AYLAR[a - 1]}</div>" for (y, a), n in zip(son12, degerler))
+    return sayfa("Özet", f"""{'' if guncel else DURUM_UYARISI}
+<h2>FatihDestek kaç bilgisayarda?</h2>
+<div class="ozet"><div>Toplam bilgisayar<b>{m['t']}</b></div>
+<div class="acik"><span class="nokta"></span>Şu an açık<b>{acik_say if guncel else '?'}</b></div>
+<div class="kapali"><span class="nokta"></span>Şu an kapalı<b>{m['t'] - acik_say if guncel else '?'}</b></div>
+<div>Son 7 günde görülen<b>{m['hafta'] or 0}</b></div><div>Son 30 günde yeni<b>{m['yeni'] or 0}</b></div>
+<div>Adı girilmiş müşteri<b>{m['mus']}</b></div></div>
+<h2>Aylara göre yeni bilgisayar</h2><div class="kart"><div class="cubuk">{cubuklar}</div></div>
+<h2>Lisanslar</h2><div class="ozet"><div>Kayıtlı cihaz<b>{cihaz}</b></div><div>Aktif program lisansı<b>{prog}</b></div>
 <div>Aktif bakım lisansı<b>{bak}</b></div><div>Denemedeki cihaz<b>{deneme}</b></div></div>
 <h2>15 gün içinde bitecek lisanslar</h2><div class="kart"><table><tr><th>Müşteri</th><th>Bilgisayar</th><th>Tür</th><th>Bitiş</th></tr>{satirlar}</table></div>
 """, request)
+
+
+AYLAR = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"]
+DURUM_UYARISI = '<div class="uyari">Açık/kapalı bilgisi şu an sunucudan alınamıyor.</div>'
+DURUM_JS = """<script>setInterval(async()=>{try{const y=await fetch('/makineler/durum');if(!y.ok||y.redirected)return;const v=await y.json();
+document.querySelectorAll('[data-id]').forEach(h=>{const a=v.acik.includes(h.dataset.id);h.className='durum '+(v.guncel?(a?'acik':'kapali'):'');
+h.querySelector('.yazi').textContent=v.guncel?(a?'Açık':'Kapalı'):'Bilinmiyor';});}catch(_){}},20000)</script>"""
+
+
+@app.get("/makineler/durum")
+def makineler_durum(request: Request):
+    if not oturum_gecerli(request):
+        return JSONResponse({}, status_code=401)
+    acik, guncel = durum_bilgisi()
+    return {"acik": sorted(acik), "guncel": guncel}
+
+
+@app.get("/makineler")
+def makineler(request: Request, ara: str = "", goster: str = ""):
+    if not oturum_gecerli(request):
+        return girise_yonlendir()
+    t = csrf(request)
+    acik, guncel = durum_bilgisi()
+    with db() as c:
+        q, p = "SELECT * FROM makine WHERE gizli=?", [1 if goster == "gizli" else 0]
+        if ara:
+            q += " AND (bilgisayar LIKE ? OR rd_id LIKE ? OR musteri LIKE ?)"
+            p += [f"%{ara}%"] * 3
+        liste = c.execute(q + " ORDER BY gorulme DESC, ilk DESC", p).fetchall()
+    liste.sort(key=lambda r: r["rd_id"] not in acik)
+    if goster in ("acik", "kapali") and guncel:
+        liste = [r for r in liste if (r["rd_id"] in acik) == (goster == "acik")]
+    satir = []
+    for r in liste:
+        a = r["rd_id"] in acik
+        sinif, yazi = (("acik", "Açık") if a else ("kapali", "Kapalı")) if guncel else ("", "Bilinmiyor")
+        tur = "Eski sürüm" if r["bildirim"] is None else "Kurulu" if r["kurulu"] else "Kurulmadan açılmış"
+        satir.append(f"""<tr><td><span class="durum {sinif}" data-id="{e(r['rd_id'])}"><span class="nokta"></span><span class="yazi">{yazi}</span></span></td>
+<td><form method="post" action="/makine/kaydet" class="satir"><input type="hidden" name="t" value="{t}"><input type="hidden" name="makine" value="{r['makine']}">
+<input name="musteri" value="{e(r['musteri'])}" placeholder="Müşteri adı" size="18" maxlength="80"><button class="ikincil">Kaydet</button></form></td>
+<td><b>{e(r['rd_id'])}</b><div class="kucuk">{e(r['bilgisayar']) or 'Bilgisayar adı bilinmiyor'}</div></td>
+<td>{tur}<div class="kucuk">{e(r['isletim'])}{' · sürüm ' + e(r['surum']) if r['surum'] else ''}</div></td>
+<td class="kucuk">Son {gecen(r['gorulme'])}<br>İlk {tarih(r['ilk'])}<br>{e(r['ip'])}</td>
+<td><form method="post" action="/makine/gizle"><input type="hidden" name="t" value="{t}"><input type="hidden" name="makine" value="{r['makine']}">
+<button class="ikincil">{'Geri al' if r['gizli'] else 'Listeden çıkar'}</button></form></td></tr>""")
+    suz = "".join(f'<a href="/makineler{"?goster=" + k if k else ""}" class="{"sec" if goster == k else ""}">{ad}</a>'
+                  for k, ad in (("", "Hepsi"), ("acik", "Açık"), ("kapali", "Kapalı"), ("gizli", "Listeden çıkarılanlar")))
+    tablo = "".join(satir) or "<tr><td colspan=6 class='kucuk'>Burada bilgisayar yok.</td></tr>"
+    return sayfa("Bilgisayarlar", f"""<h2>Bilgisayarlar ({len(liste)})</h2>{'' if guncel else DURUM_UYARISI}
+<div class="satir suz" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">{suz}</div>
+<form class="satir" method="get"><input name="ara" value="{e(ara)}" placeholder="Müşteri, ID, bilgisayar adı…" size="30"><button class="ikincil">Ara</button></form>
+<div class="kart" style="margin-top:12px"><table><tr><th>Durum</th><th>Müşteri</th><th>ID</th><th>Program</th><th>Görülme</th><th></th></tr>{tablo}</table></div>{DURUM_JS}""", request)
+
+
+@app.post("/makine/kaydet")
+def makine_kaydet(request: Request, t: str = Form(""), makine: str = Form(...), musteri: str = Form("")):
+    if not oturum_gecerli(request) or not csrf_dogru(request, t):
+        return girise_yonlendir()
+    with db() as c:
+        c.execute("UPDATE makine SET musteri=? WHERE makine=?", (musteri.strip()[:80], makine))
+    return RedirectResponse("/makineler", status_code=303)
+
+
+@app.post("/makine/gizle")
+def makine_gizle(request: Request, t: str = Form(""), makine: str = Form(...)):
+    if not oturum_gecerli(request) or not csrf_dogru(request, t):
+        return girise_yonlendir()
+    with db() as c:
+        c.execute("UPDATE makine SET gizli=1-gizli WHERE makine=?", (makine,))
+    return RedirectResponse("/makineler", status_code=303)
 
 
 @app.get("/cihazlar")
@@ -497,3 +776,5 @@ if __name__ == "__main__":
         print("Panel sifresi ayarlandi")
     elif len(sys.argv) >= 2 and sys.argv[1] == "acik-anahtar":
         print(acik_anahtar_b64())
+    elif len(sys.argv) >= 3 and sys.argv[1] == "hbbs-aktar":
+        print(hbbs_aktar(sys.argv[2]), "kayit okundu")

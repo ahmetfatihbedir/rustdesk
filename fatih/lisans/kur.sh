@@ -2,7 +2,7 @@
 # FatihDestek lisans sunucusu kurulumu (Ubuntu 22.04, RustDesk sunucusunun yaninda).
 # Kullanim: curl -fsSL <bu dosyanin raw adresi> | sudo bash
 set -euo pipefail
-KAYNAK="https://raw.githubusercontent.com/ahmetfatihbedir/rustdesk/fatih-kurulum-duzeltme/fatih/lisans"
+KAYNAK="https://raw.githubusercontent.com/ahmetfatihbedir/rustdesk/fatih-sabit-id/fatih/lisans"
 UYG=/opt/fatih-lisans
 VERI=/var/lib/fatih-lisans
 export DEBIAN_FRONTEND=noninteractive
@@ -37,6 +37,34 @@ EOF
 systemctl daemon-reload
 systemctl enable -q fatih-lisans
 systemctl restart fatih-lisans
+
+echo "==> Bilgisayar listesi (hbbs veritabani)"
+HBBS_DB=$(find / -xdev -name db_v2.sqlite3 -size +0 -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)
+if [ -n "$HBBS_DB" ]; then
+  echo "    $HBBS_DB"
+  cat > /etc/systemd/system/fatih-makine.service <<EOF
+[Unit]
+Description=FatihDestek bilgisayar listesini hbbs veritabanindan alir
+[Service]
+Type=oneshot
+Environment=FD_VERI=$VERI
+WorkingDirectory=$UYG
+ExecStart=$UYG/venv/bin/python app.py hbbs-aktar "$HBBS_DB"
+EOF
+  cat > /etc/systemd/system/fatih-makine.timer <<EOF
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable -q --now fatih-makine.timer
+  sleep 2
+  systemctl start fatih-makine.service || echo "UYARI: liste alinamadi: journalctl -u fatih-makine"
+else
+  echo "UYARI: hbbs veritabani (db_v2.sqlite3) bulunamadi, eski surumler listede gorunmez."
+fi
 
 echo "==> Guvenlik duvari (80, 443)"
 for p in 80 443; do

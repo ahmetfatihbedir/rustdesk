@@ -6,6 +6,7 @@ FATIH_SERVER / FATIH_KEY ortam degiskenleri (GitHub secret) varsa onlar oncelikl
 import os
 import pathlib
 import re
+import socket
 import sys
 
 APP_NAME = "FatihDestek"
@@ -162,3 +163,26 @@ for dosya, degisiklikler in sabit_id.items():
         metin = metin.replace(old, new)
     f.write_text(metin, encoding="utf-8")
 print("Sabit ID destegi eklendi")
+
+# Sayim: program 10 dakikada bir yonetim paneline "bu bilgisayardayim" der.
+# Panel adresi kur.sh ile ayni kurala gore sunucu IP'sinden cikar; FATIH_PANEL varsa o kullanilir.
+panel = os.environ.get("FATIH_PANEL", "").strip().rstrip("/")
+if not panel:
+    ip = socket.gethostbyname(server.rsplit(":", 1)[0] if server.count(":") == 1 else server)
+    panel = f"https://{ip.replace('.', '-')}.sslip.io"
+sayim = pathlib.Path("fatih/sayim.rs").read_text(encoding="utf-8")
+pathlib.Path("src/fatih_sayim.rs").write_text(sayim.replace("@PANEL@", panel), encoding="utf-8")
+for dosya, old, new in [
+    ("src/lib.rs", "mod hbbs_http;\n",
+     "mod hbbs_http;\n#[cfg(not(any(target_os = \"android\", target_os = \"ios\")))]\nmod fatih_sayim;\n"),
+    ("src/hbbs_http/sync.rs", "    std::thread::spawn(move || start_hbbs_sync_async());\n",
+     "    std::thread::spawn(move || start_hbbs_sync_async());\n"
+     "    #[cfg(not(any(target_os = \"android\", target_os = \"ios\")))]\n"
+     "    crate::fatih_sayim::baslat();\n"),
+]:
+    f = pathlib.Path(dosya)
+    metin = f.read_text(encoding="utf-8")
+    if metin.count(old) != 1:
+        sys.exit(f"HATA: {dosya} icinde beklenen satir bulunamadi: {old!r}")
+    f.write_text(metin.replace(old, new), encoding="utf-8")
+print("Sayim bildirimi eklendi")
