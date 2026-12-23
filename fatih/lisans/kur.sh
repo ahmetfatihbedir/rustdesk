@@ -91,7 +91,7 @@ cd "$UYG"
 SIFRE_DURUM=$(sudo -u fatihlisans FD_VERI=$VERI "$UYG/venv/bin/python" -c "import app;print('var' if app.ayar('panel_sifre') else 'yok')")
 YENI_SIFRE=""
 if [ "$SIFRE_DURUM" = "yok" ]; then
-  YENI_SIFRE=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14)
+  YENI_SIFRE=$("$UYG/venv/bin/python" -c "import secrets,string;print(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(14)))")
   sudo -u fatihlisans FD_VERI=$VERI "$UYG/venv/bin/python" app.py sifre-belirle "$YENI_SIFRE" >/dev/null
 fi
 ACIK=$(sudo -u fatihlisans FD_VERI=$VERI "$UYG/venv/bin/python" app.py acik-anahtar)
