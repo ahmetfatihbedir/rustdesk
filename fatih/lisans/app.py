@@ -666,12 +666,13 @@ main{flex:1;max-width:560px;width:100%;margin:0 auto;padding:48px 20px;text-alig
 .buyuk{display:block;background:#ffc400;color:#16171a;font-weight:700;font-size:21px;text-decoration:none;border-radius:12px;padding:18px;margin:28px 0 12px}
 .buyuk:focus-visible,.ikinci a:focus-visible{outline:3px solid #fff;outline-offset:3px}.ikinci a{color:#ffd75a}.ikinci{font-size:15px}
 ol{text-align:left;background:#26282c;border-radius:12px;padding:20px 20px 20px 42px;margin:32px 0 0}li+li{margin-top:8px}
-footer{background:#26282c;padding:20px;text-align:center;font-size:15px}footer a{color:#ffd75a}</style></head><body><main>
+.not{text-align:left;font-size:14px;color:#b9bcc2;margin:20px 0 0}footer{background:#26282c;padding:20px;text-align:center;font-size:15px}footer a{color:#ffd75a}</style></head><body><main>
 <h1>FatihDestek</h1><p>Uzaktan bilgisayar desteği</p>
 <a class="buyuk" href="/indir/windows">Windows için indir</a>
 <p class="ikinci"><a href="/indir/android">Android için indir</a> · <a href="/indir/android-eski">Eski Android telefonlar</a></p>
 <ol><li>İnen FatihDestek.exe dosyasını açın.</li><li>Ekrandaki ID ve parolayı size destek veren kişiye söyleyin.</li>
-<li>Aramadığınız, tanımadığınız kimseye ID ve parola vermeyin.</li></ol></main>
+<li>Aramadığınız, tanımadığınız kimseye ID ve parola vermeyin.</li></ol>
+<p class="not"><b>Bilgilendirme:</b> Program çalışırken bilgisayarınızın adını, Windows sürümünü, FatihDestek ID'sini, IP adresini, program sürümünü ve açık olup olmadığını Fatih Bilgisayar'ın sunucusuna bildirir. Bu bilgiler destek vermek ve kurulu bilgisayarları takip etmek için kullanılır. Kaydınızın silinmesi için bizi arayın.</p></main>
 <footer><b>Fatih Bilgisayar ve Güvenlik Sistemleri</b><br>Tel / WhatsApp: <a href="tel:+905071445656">0507 144 5656</a><br>
 Cumhuriyet Mah. Atatürk Cad. No:27/A, Reyhanlı / Hatay</footer></body></html>""")
 
