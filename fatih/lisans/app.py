@@ -593,7 +593,7 @@ def makineler(request: Request, ara: str = "", goster: str = ""):
 
 
 DEPO = "ahmetfatihbedir/rustdesk"
-SURUM_ADI = {"fatih-destek": "Müşteri sürümü"}
+SURUM_ADI = {"fatih-sabit-id": "Müşteri sürümü (ID sabitlemeli)", "fatih-destek": "Eski sürüm"}
 surum_onbellek = {"zaman": 0, "liste": []}
 
 
@@ -646,7 +646,7 @@ def surumler(request: Request):
 {''.join(kart) or '<div class="kart">Yayınlanmış sürüm yok.</div>'}""", request)
 
 
-MUSTERI_SURUMU = "fatih-destek"
+MUSTERI_SURUMU = "fatih-sabit-id"
 INDIR_DOSYA = {"windows": "FatihDestek.exe", "android": "FatihDestek.apk", "android-eski": "FatihDestek-32bit.apk"}
 
 
