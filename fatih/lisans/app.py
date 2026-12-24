@@ -27,6 +27,7 @@ import socket
 import sqlite3
 import threading
 import time
+import urllib.request
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -444,7 +445,7 @@ form.satir{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
 def sayfa(baslik, icerik, request=None):
     menu = ""
     if request is not None and oturum_gecerli(request):
-        menu = ('<a href="/">Özet</a><a href="/makineler">Bilgisayarlar</a><a href="/cihazlar">Lisans ver</a><a href="/lisanslar">Lisanslar</a>'
+        menu = ('<a href="/">Özet</a><a href="/makineler">Bilgisayarlar</a><a href="/surumler">Sürümler</a><a href="/cihazlar">Lisans ver</a><a href="/lisanslar">Lisanslar</a>'
                 '<a href="/ayarlar">Ayarlar</a><a href="/cikis">Çıkış</a>')
     return HTMLResponse(
         f'<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -589,6 +590,90 @@ def makineler(request: Request, ara: str = "", goster: str = ""):
 <div class="satir suz" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">{suz}</div>
 <form class="satir" method="get"><input name="ara" value="{e(ara)}" placeholder="Müşteri, ID, bilgisayar adı…" size="30"><button class="ikincil">Ara</button></form>
 <div class="kart" style="margin-top:12px"><table><tr><th>Durum</th><th>Müşteri</th><th>ID</th><th>Program</th><th>Görülme</th><th></th></tr>{tablo}</table></div>{DURUM_JS}""", request)
+
+
+DEPO = "ahmetfatihbedir/rustdesk"
+SURUM_ADI = {"fatih-destek": "Müşteri sürümü"}
+surum_onbellek = {"zaman": 0, "liste": []}
+
+
+def surumleri_al():
+    """GitHub'daki yayinlar, en yeni dosyasi olan basta. (liste, guncel mi)"""
+    if simdi() - surum_onbellek["zaman"] < 600:
+        return surum_onbellek["liste"], True
+    try:
+        istek = urllib.request.Request(f"https://api.github.com/repos/{DEPO}/releases?per_page=30",
+                                       headers={"User-Agent": "FatihDestek-Panel", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(istek, timeout=8) as cevap:
+            yayinlar = json.load(cevap)
+        liste = []
+        for y in yayinlar:
+            dosyalar = [(d["name"], d["size"], d["updated_at"], d["browser_download_url"]) for d in y.get("assets", [])
+                        if d["name"].lower().endswith((".exe", ".apk", ".msi"))
+                        and d["browser_download_url"].startswith(f"https://github.com/{DEPO}/")]
+            if dosyalar and not y.get("draft"):
+                liste.append({"etiket": y["tag_name"], "tarih": max(d[2] for d in dosyalar),
+                              "dosyalar": sorted(dosyalar, key=lambda d: (not d[0].endswith(".exe"), d[0]))})
+        liste.sort(key=lambda y: y["tarih"], reverse=True)
+        surum_onbellek.update(zaman=simdi(), liste=liste)
+        return liste, True
+    except Exception as hata:
+        print("Surumler alinamadi:", hata, flush=True)
+        return surum_onbellek["liste"], False
+
+
+@app.get("/surumler")
+def surumler(request: Request):
+    if not oturum_gecerli(request):
+        return girise_yonlendir()
+    liste, guncel = surumleri_al()
+    with db() as c:
+        dagilim = c.execute("SELECT CASE WHEN bildirim IS NULL THEN '' ELSE surum END s, COUNT(*) n FROM makine "
+                            "WHERE gizli=0 GROUP BY 1 ORDER BY 1 DESC").fetchall()
+    kart = []
+    for i, y in enumerate(liste):
+        t = tarih(int(dt.datetime.fromisoformat(y["tarih"].replace("Z", "+00:00")).timestamp()))
+        satir = "".join(
+            f"<tr><td><b>{e(ad)}</b><div class='kucuk'>{'Windows' if ad.lower().endswith(('.exe', '.msi')) else 'Android, eski telefonlar' if '32bit' in ad else 'Android'}"
+            f" · {boy / 1048576:.0f} MB</div></td><td><a href='{e(adres)}'><button type='button'>İndir</button></a></td></tr>"
+            for ad, boy, _, adres in y["dosyalar"])
+        baslik = e(SURUM_ADI.get(y["etiket"], y["etiket"])) + (" · en yeni" if i == 0 else "")
+        kart.append(f"<h2>{baslik}</h2><div class='kart'><div class='kucuk'>Yayın tarihi {t}</div><table>{satir}</table></div>")
+    dag = "".join(f"<div>{'Sürüm ' + e(d['s']) + ' (yeni)' if d['s'] else 'Eski sürüm'}<b>{d['n']}</b></div>" for d in dagilim)
+    uyari = "" if guncel else '<div class="uyari">Sürüm listesi şu an GitHub\'dan alınamıyor.</div>'
+    return sayfa("Sürümler", f"""{uyari}<div class="kart">Müşteriye göndereceğiniz indirme sayfası: <a href="/indir" style="color:#ffd75a">{e(str(request.url.replace(path='/indir', query='')))}</a></div>
+<h2>Bilgisayarlarda hangi sürüm var?</h2><div class="ozet">{dag}</div>
+{''.join(kart) or '<div class="kart">Yayınlanmış sürüm yok.</div>'}""", request)
+
+
+MUSTERI_SURUMU = "fatih-destek"
+INDIR_DOSYA = {"windows": "FatihDestek.exe", "android": "FatihDestek.apk", "android-eski": "FatihDestek-32bit.apk"}
+
+
+@app.get("/indir/{tur}")
+def indir_dosya(tur: str):
+    if tur not in INDIR_DOSYA:
+        return RedirectResponse("/indir", status_code=303)
+    return RedirectResponse(f"https://github.com/{DEPO}/releases/download/{MUSTERI_SURUMU}/{INDIR_DOSYA[tur]}", status_code=302)
+
+
+@app.get("/indir")
+def indir():
+    return HTMLResponse("""<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>FatihDestek İndir</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#1b1d20;color:#e9e9ea;font:17px/1.5 system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+main{flex:1;max-width:560px;width:100%;margin:0 auto;padding:48px 20px;text-align:center}h1{color:#ffc400;font-size:38px;margin:0 0 8px}
+.buyuk{display:block;background:#ffc400;color:#16171a;font-weight:700;font-size:21px;text-decoration:none;border-radius:12px;padding:18px;margin:28px 0 12px}
+.buyuk:focus-visible,.ikinci a:focus-visible{outline:3px solid #fff;outline-offset:3px}.ikinci a{color:#ffd75a}.ikinci{font-size:15px}
+ol{text-align:left;background:#26282c;border-radius:12px;padding:20px 20px 20px 42px;margin:32px 0 0}li+li{margin-top:8px}
+footer{background:#26282c;padding:20px;text-align:center;font-size:15px}footer a{color:#ffd75a}</style></head><body><main>
+<h1>FatihDestek</h1><p>Uzaktan bilgisayar desteği</p>
+<a class="buyuk" href="/indir/windows">Windows için indir</a>
+<p class="ikinci"><a href="/indir/android">Android için indir</a> · <a href="/indir/android-eski">Eski Android telefonlar</a></p>
+<ol><li>İnen FatihDestek.exe dosyasını açın.</li><li>Ekrandaki ID ve parolayı size destek veren kişiye söyleyin.</li>
+<li>Aramadığınız, tanımadığınız kimseye ID ve parola vermeyin.</li></ol></main>
+<footer><b>Fatih Bilgisayar ve Güvenlik Sistemleri</b><br>Tel / WhatsApp: <a href="tel:+905071445656">0507 144 5656</a><br>
+Cumhuriyet Mah. Atatürk Cad. No:27/A, Reyhanlı / Hatay</footer></body></html>""")
 
 
 @app.post("/makine/kaydet")
